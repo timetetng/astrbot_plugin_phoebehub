@@ -615,6 +615,70 @@ class PhoebeHubPlugin(Star):
         event.stop_event()
 
     # ------------------------------------------------------------------
+    # LLM Tool: random meme
+    # ------------------------------------------------------------------
+
+    @filter.llm_tool(name="send_random_meme")
+    async def llm_random_meme(self, event: AstrMessageEvent):
+        '''发送一张随机菲比(Phoebe)表情包。获取随机菲比表情包的标题、描述和图片地址，你可以组织文本发送此表情包用于聊天。
+        '''
+        meme = await self._get_random_meme()
+        if meme is None:
+            yield event.plain_result("暂时没有表情包哦~菲比还在收集中！")
+            return
+
+        title = meme.get("title", "菲比")
+        desc = meme.get("description", "")
+        url = meme.get("url", "")
+        full_url = f"{BASE_URL}/{url}"
+        local_path = await self._ensure_local_image(url, meme)
+
+        info = f"表情包标题: {title}"
+        if desc:
+            info += f"\n描述: {desc}"
+        info += f"\n图片地址: {full_url}"
+        if local_path:
+            info += f"\n本地路径: {local_path}"
+
+        yield event.plain_result(info)
+
+    # ------------------------------------------------------------------
+    # LLM Tool: search meme
+    # ------------------------------------------------------------------
+
+    @filter.llm_tool(name="search_meme")
+    async def llm_search_meme(self, event: AstrMessageEvent, keyword: str, limit: int = 3):
+        '''搜索菲比(Phoebe/phoebehub)表情包。当用户提到菲比表情包或需要查找菲比表情包时使用，返回匹配的表情包标题、描述和图片地址供你决定是否使用。
+
+        Args:
+            keyword(string): 搜索关键词，如"开心"、"好馋"、"无语"等描述菲比表情包内容的词语
+            limit(number): 返回结果数量上限，默认3，最大10
+        '''
+        memes = await self._load_memes()
+        if not memes:
+            yield event.plain_result("暂时没有表情包哦~菲比还在收集中！")
+            return
+
+        actual_limit = max(1, min(int(limit), 10))
+        results = fuzzy_match(keyword, memes, actual_limit, self.search_algorithm, self._synonyms)
+
+        if not results:
+            yield event.plain_result(f"没有找到与「{keyword}」相关的表情包")
+            return
+
+        lines = [f"找到 {len(results)} 个相关表情包："]
+        for title, score, meme in results:
+            desc = meme.get("description", "")
+            url = meme.get("url", "")
+            full_url = f"{BASE_URL}/{url}"
+            lines.append(f"\n· {title}（匹配度 {score:.0%}）")
+            if desc:
+                lines.append(f"  描述: {desc}")
+            lines.append(f"  图片地址: {full_url}")
+
+        yield event.plain_result("\n".join(lines))
+
+    # ------------------------------------------------------------------
     # Stateful helpers (need instance config / cache)
     # ------------------------------------------------------------------
 

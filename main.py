@@ -645,7 +645,7 @@ class PhoebeHubPlugin(Star):
 
         Args:
             keyword(string): 搜索关键词，如"开心"、"好馋"、"无语"等描述菲比表情包内容的词语
-            limit(number): 返回结果数量上限，默认3，最大10
+            limit(number): 返回结果数量上限，默认3，最大5
         '''
         if not self.llm_tools_enabled:
             return "LLM 工具已禁用，请在插件配置中开启 llm_tools_enabled"

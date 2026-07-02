@@ -62,6 +62,6 @@
     "description": "启用 LLM 工具（send_random_meme / search_meme）",
     "type": "bool",
     "default": false,
-    "hint": "开启后 LLM 可通过函数调用使用菲比表情包。默认关闭。"
+    "hint": "开启后 LLM 可通过函数调用使用菲比表情包。默认关闭。开启需要配合https://github.com/San-sin-sun/url_image_auto插件使用"
   }
 }

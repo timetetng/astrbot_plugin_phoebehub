@@ -615,29 +615,29 @@ class PhoebeHubPlugin(Star):
     # ------------------------------------------------------------------
 
     @filter.llm_tool(name="send_random_meme")
-    async def llm_random_meme(self, event: AstrMessageEvent):
-        '''发送一张随机菲比(Phoebe)表情包。
+    async def llm_random_meme(self, event: AstrMessageEvent) -> str:
+        '''获取一张随机菲比(Phoebe)表情包。
         '''
-        meme, local_path = await self._pick_random_meme_verified(max_attempts=5)
+        meme = await self._get_random_meme()
         if meme is None:
-            yield event.plain_result("暂时没有表情包哦~菲比还在收集中！")
-            return
-        if local_path is None:
-            yield event.plain_result("图片下载失败了~ 稍后再试试吧。")
-            return
+            return "暂时没有表情包哦~菲比还在收集中！"
 
         title = meme.get("title", "菲比")
-        yield event.chain_result([
-            Comp.Plain(f"{title}\n"),
-            Comp.Image.fromFileSystem(str(local_path)),
-        ])
+        desc = meme.get("description", "")
+        url = meme.get("url", "")
+        full_url = f"{BASE_URL}/{url}"
+
+        parts = [f"![{title}]({full_url})"]
+        if desc:
+            parts.append(f"描述: {desc}")
+        return "\n".join(parts)
 
     # ------------------------------------------------------------------
     # LLM Tool: search meme
     # ------------------------------------------------------------------
 
     @filter.llm_tool(name="search_meme")
-    async def llm_search_meme(self, event: AstrMessageEvent, keyword: str, limit: int = 3):
+    async def llm_search_meme(self, event: AstrMessageEvent, keyword: str, limit: int = 3) -> str:
         '''搜索菲比(Phoebe/phoebehub)表情包。当用户提到菲比表情包或需要查找菲比表情包时使用。
 
         Args:
@@ -646,23 +646,21 @@ class PhoebeHubPlugin(Star):
         '''
         memes = await self._load_memes()
         if not memes:
-            yield event.plain_result("暂时没有表情包哦~菲比还在收集中！")
-            return
+            return "暂时没有表情包哦~菲比还在收集中！"
 
         actual_limit = max(1, min(int(limit), 10))
         results = fuzzy_match(keyword, memes, actual_limit, self.search_algorithm, self._synonyms)
 
         if not results:
-            yield event.plain_result(f"没有找到与「{keyword}」相关的表情包")
-            return
+            return f"没有找到与「{keyword}」相关的表情包"
 
+        lines = []
         for title, score, meme in results:
-            path = await self._ensure_local_image(meme["url"], meme)
-            if path:
-                yield event.chain_result([
-                    Comp.Plain(f"{title}\n"),
-                    Comp.Image.fromFileSystem(str(path)),
-                ])
+            url = meme.get("url", "")
+            full_url = f"{BASE_URL}/{url}"
+            lines.append(f"![{title}]({full_url})")
+
+        return "\n".join(lines)
 
     # ------------------------------------------------------------------
     # Stateful helpers (need instance config / cache)

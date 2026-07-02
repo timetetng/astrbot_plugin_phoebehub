@@ -37,11 +37,11 @@ def _next_id(memes: list[dict]) -> int:
 def build_entry(sidecar: dict) -> MemeEntry:
     """Build a MemeEntry from a sidecar dict (from the .json written by /传比)."""
     name = sidecar.get("name", "未命名")
-    fmt = sidecar.get("fmt", "webp")
+    filename = sidecar.get("filename") or f"{name}.{sidecar.get('fmt', 'webp')}"
     return MemeEntry(
         title=name,
-        filename=f"{name}.{fmt}",
-        is_gif=(fmt == "gif"),
+        filename=filename,
+        is_gif=(sidecar.get("fmt") == "gif"),
         description=sidecar.get("ai_description", ""),
         user_hint=sidecar.get("user_hint", ""),
     )
@@ -391,13 +391,14 @@ class PhoebeHubPR:
     # Full PR submission orchestration
     # ------------------------------------------------------------------
 
-    async def submit_pr(self, staging_dir: Path) -> dict:
+    async def submit_pr(self, staging_dir: Path, fork_owner: str | None = None) -> dict:
         """Orchestrate: ensure fork exists → sync → commit → PR to upstream.
 
         This is the production entrypoint called by ``/pr提交``.
         """
-        user = await self.get_user()
-        fork_owner = user["login"]
+        if fork_owner is None:
+            user = await self.get_user()
+            fork_owner = user["login"]
 
         # 0. Reject if there's already an open PR from this fork
         existing = await self.list_prs_from_fork(fork_owner, state="open")

@@ -126,7 +126,7 @@ def fuzzy_match_rapidfuzz_v1(
 
         score = max(base, syn_score)
         if score >= 0.4:
-            best.append((title, round(score, 3)))
+            best.append((title, round(score, 3), m))
 
     best.sort(key=lambda x: -x[1])
     return best[:limit]
@@ -164,7 +164,7 @@ def fuzzy_match_rapidfuzz_v2(
 
         score = max(base, syn_score)
         if score >= 0.4:
-            best.append((title, round(score, 3)))
+            best.append((title, round(score, 3), m))
 
     best.sort(key=lambda x: -x[1])
     return best[:limit]
@@ -179,7 +179,9 @@ def fuzzy_match_fallback(keyword: str, memes: list, limit: int) -> list:
     )
     titles = [m.get("title", "") for m in memes if m.get("title")]
     close = difflib.get_close_matches(keyword, titles, n=limit, cutoff=0.3)
+    title_to_meme = {m["title"]: m for m in memes if m.get("title")}
     return [
-        (t, difflib.SequenceMatcher(None, keyword.lower(), t.lower()).ratio())
+        (t, difflib.SequenceMatcher(None, keyword.lower(), t.lower()).ratio(),
+         title_to_meme[t])
         for t in close
     ][:limit]

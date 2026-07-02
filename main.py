@@ -148,16 +148,14 @@ class PhoebeHubPlugin(Star):
                 )
                 lines = [header]
                 chain = []
-                for i, (title, score) in enumerate(results, 1):
+                for i, (title, score, meme) in enumerate(results, 1):
                     lines.append(f"{i}. {title}（匹配度 {score:.0%}）")
                 msg = "\n".join(lines)
                 chain.append(Comp.Plain(msg + "\n"))
-                for title, _ in results:
-                    meme = next((m for m in memes if m.get("title") == title), None)
-                    if meme:
-                        path = await self._ensure_local_image(meme["url"], meme)
-                        if path:
-                            chain.append(Comp.Image.fromFileSystem(str(path)))
+                for _, _, meme in results:
+                    path = await self._ensure_local_image(meme["url"], meme)
+                    if path:
+                        chain.append(Comp.Image.fromFileSystem(str(path)))
                 yield event.chain_result(chain)
             else:
                 yield event.plain_result(
@@ -272,6 +270,7 @@ class PhoebeHubPlugin(Star):
 
             sidecar = {
                 "name": stem,
+                "filename": final_name,
                 "fmt": ext,
                 "original_bytes": proc.original_bytes,
                 "final_bytes": proc.final_bytes,
@@ -527,23 +526,14 @@ class PhoebeHubPlugin(Star):
 
         yield event.plain_result(f"正在提交 {len(images)} 张图片到 GitHub，请稍候…")
 
-        target_owner = self.github_target_owner or ""
+        fork_owner = self.github_target_owner or None
         try:
             pr_client = PhoebeHubPR(
                 self.github_token,
                 proxy=self.proxy,
             )
 
-            if target_owner:
-                await pr_client.sync_fork_branch(target_owner, "main")
-                result = await pr_client.submit(
-                    self.staging_dir,
-                    target_owner=target_owner,
-                    target_repo="Phoebe-Hub",
-                    create_pr=True,
-                )
-            else:
-                result = await pr_client.submit_pr(self.staging_dir)
+            result = await pr_client.submit_pr(self.staging_dir, fork_owner=fork_owner)
 
         except Exception as e:
             resp_body = getattr(e, "response", None)
@@ -563,9 +553,6 @@ class PhoebeHubPlugin(Star):
                 lines.append(f"  分支: {branch_info}")
             if result.get("pr_url"):
                 lines.append(f"  PR: {result['pr_url']}")
-            else:
-                pr_owner = target_owner or "fork"
-                lines.append(f"  目标: {pr_owner}/Phoebe-Hub")
 
             yield event.plain_result("\n".join(lines))
 

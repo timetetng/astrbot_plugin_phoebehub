@@ -9,7 +9,9 @@
     "description": "触发关键词列表",
     "type": "list",
     "default": [
-      "啾比"
+      "啾比",
+      "来点菲比",
+      "菲比表情包"
     ],
     "hint": "消息内容精确匹配这些关键词之一时触发随机表情包。"
   },
@@ -30,7 +32,7 @@
     "type": "string",
     "_special": "select_provider",
     "default": "",
-    "hint": "选择一个支持图像理解的聊天模型。留空则必须手动提供名字。动图会自动采样 5 帧。"
+    "hint": "选择一个支持图像理解的模型。留空则必须手动提供名字。动图会自动采样 5 帧。"
   },
   "github_token": {
     "description": "GitHub Personal Access Token（用于 /pr提交 自动推图）",
@@ -42,13 +44,13 @@
     "description": "推送目标 GitHub 仓库所有者",
     "type": "string",
     "default": "timetetng",
-    "hint": "测试期间可设为你的 fork 用户名。正式使用时会自动 fork 上游仓库。"
+    "hint": "测试期间可设为你的 fork 用户名。留空会自动推送 phoebehub 主仓库。"
   },
   "search_algorithm": {
     "description": "搜索算法版本",
     "type": "string",
     "default": "v1",
-    "hint": "v1=原始算法(max四路RapidFuzz, 高召回但分数扁平); v2=改进算法(子串满分+比率抑制, 区分度更好)"
+    "hint": "v1=原始算法(max四路RapidFuzz, 高召回但分数扁平); v2=改进算法(子串满分+比率抑制, 区分度更好, 召回略低)"
   },
   "upload_auth": {
     "description": "上传/PR 权限控制",

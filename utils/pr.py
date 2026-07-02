@@ -94,15 +94,18 @@ class PhoebeHubPR:
             r.raise_for_status()
             return r.json()["object"]["sha"]
 
-    async def get_memes_json(self, owner: str, repo: str) -> tuple[dict, str]:
+    async def get_memes_json(self, owner: str, repo: str, ref: str | None = None) -> tuple[dict, str]:
         """Fetch memes.json.  Returns (full_root_dict, file_sha).
 
         Root dict contains keys like ``memes``, ``pending``, ``nextId``.
+        If *ref* is set, fetch from that branch/ref instead of the default branch.
         """
         async with self._client() as c:
-            r = await c.get(
-                f"{self.api_base}/repos/{owner}/{repo}/contents/data/memes.json"
-            )
+            url = f"{self.api_base}/repos/{owner}/{repo}/contents/data/memes.json"
+            params: dict[str, str] = {}
+            if ref:
+                params["ref"] = ref
+            r = await c.get(url, params=params)
             r.raise_for_status()
             body = r.json()
             raw = base64.b64decode(body["content"]).decode()
@@ -163,6 +166,33 @@ class PhoebeHubPR:
             )
             r.raise_for_status()
             return r.json()
+
+    async def get_ref_sha(self, owner: str, repo: str, branch: str) -> str:
+        """Get the commit SHA at the tip of a branch."""
+        async with self._client() as c:
+            r = await c.get(
+                f"{self.api_base}/repos/{owner}/{repo}/git/refs/heads/{branch}"
+            )
+            r.raise_for_status()
+            return r.json()["object"]["sha"]
+
+    async def get_commit(self, owner: str, repo: str, sha: str) -> dict:
+        """Get a commit object (includes ``tree.sha``)."""
+        async with self._client() as c:
+            r = await c.get(
+                f"{self.api_base}/repos/{owner}/{repo}/git/commits/{sha}"
+            )
+            r.raise_for_status()
+            return r.json()
+
+    async def update_ref(self, owner: str, repo: str, branch: str, sha: str) -> None:
+        """Point a branch ref to a new commit (fast-forward only)."""
+        async with self._client() as c:
+            r = await c.patch(
+                f"{self.api_base}/repos/{owner}/{repo}/git/refs/heads/{branch}",
+                json={"sha": sha, "force": False},
+            )
+            r.raise_for_status()
 
     async def repo_exists(self, owner: str, repo: str) -> bool:
         async with self._client() as c:
@@ -237,11 +267,15 @@ class PhoebeHubPR:
         create_pr: bool = False,
         pr_target_owner: str | None = None,
         pr_target_repo: str | None = None,
+        existing_branch: str | None = None,
     ) -> dict:
-        """Push staged files to target repo as a single commit on a new branch.
+        """Push staged files to target repo as a single commit.
 
         When *pr_target_owner* differs from *target_owner*, the PR head is
         set to ``target_owner:branch`` (cross-repo / fork PR).
+
+        If *existing_branch* is set, the commit is pushed to that branch
+        (no new branch / PR created).  Used to update an already-open PR.
         """
         # 1. Collect staged files
         image_files: list[Path] = []
@@ -261,19 +295,6 @@ class PhoebeHubPR:
             return {"ok": False, "branch": None, "pr_url": None,
                     "message": "staging 目录为空，没有可提交的图片。"}
 
-        # 2a. If creating a PR, check for existing open PRs from this fork
-        if create_pr:
-            existing = await self.list_prs_from_fork(target_owner, state="open")
-            if existing:
-                pr_url = existing[0].get("html_url", "")
-                return {
-                    "ok": False, "branch": None, "pr_url": pr_url,
-                    "message": (
-                        f"已有未关闭的 PR ({pr_url})，"
-                        f"请等待合并或关闭后再提交新 PR。"
-                    ),
-                }
-
         # 2. Build memes.json entries from sidecars
         new_entries: list[MemeEntry] = []
         for img in image_files:
@@ -288,9 +309,9 @@ class PhoebeHubPR:
                               is_gif=img.suffix == ".gif")
                 )
 
-        # 3. Fetch current memes.json from target repo (synced fork)
+        # 3. Fetch current memes.json (from existing_branch, or from synced fork main)
         today = _format_today()
-        root, _ = await self.get_memes_json(target_owner, target_repo)
+        root, _ = await self.get_memes_json(target_owner, target_repo, ref=existing_branch)
         existing_memes: list[dict] = root.get("memes", [])
 
         next_id = root.get("nextId", _next_id(existing_memes))
@@ -313,8 +334,15 @@ class PhoebeHubPR:
         root["nextId"] = next_id
         updated_memes_json = json.dumps(root, ensure_ascii=False, indent=2)
 
-        # 5. Get base tree SHA
-        main_sha = await self.get_main_sha(target_owner, target_repo)
+        # 5. Get base tree SHA and parent commit SHA
+        if existing_branch:
+            branch_sha = await self.get_ref_sha(target_owner, target_repo, existing_branch)
+            commit_obj = await self.get_commit(target_owner, target_repo, branch_sha)
+            base_tree = commit_obj["tree"]["sha"]
+            parent_sha = branch_sha
+        else:
+            parent_sha = await self.get_main_sha(target_owner, target_repo)
+            base_tree = parent_sha
 
         # 6. Create blobs
         tree_entries = []
@@ -335,18 +363,22 @@ class PhoebeHubPR:
 
         # 7. Create tree
         tree_sha = await self.create_tree(target_owner, target_repo,
-                                          main_sha, tree_entries)
+                                          base_tree, tree_entries)
 
         # 8. Create commit
         names = ", ".join(e.title for e in new_entries)
         commit_msg = f"feat: 新增 {len(new_entries)} 个表情包\n\n{names}\n\n由 AstrBot phoebehub 插件自动提交"
         commit_sha = await self.create_commit(target_owner, target_repo,
-                                              tree_sha, main_sha, commit_msg)
+                                              tree_sha, parent_sha, commit_msg)
 
-        # 9. Create branch
-        suffix = secrets.token_hex(4)
-        branch = f"upload-{int(time.time())}-{suffix}"
-        await self.create_branch(target_owner, target_repo, branch, commit_sha)
+        # 9. Create or update branch
+        if existing_branch:
+            await self.update_ref(target_owner, target_repo, existing_branch, commit_sha)
+            branch = existing_branch
+        else:
+            suffix = secrets.token_hex(4)
+            branch = f"upload-{int(time.time())}-{suffix}"
+            await self.create_branch(target_owner, target_repo, branch, commit_sha)
 
         result: dict = {
             "ok": True,
@@ -359,7 +391,8 @@ class PhoebeHubPR:
         }
 
         # 10. Optionally create PR (cross-repo if pr_target_owner is set)
-        if create_pr:
+        #     Skip when continuing on an existing branch (PR already exists).
+        if create_pr and not existing_branch:
             try:
                 pr_owner = pr_target_owner or target_owner
                 pr_repo = pr_target_repo or target_repo
@@ -400,25 +433,29 @@ class PhoebeHubPR:
             user = await self.get_user()
             fork_owner = user["login"]
 
-        # 0. Reject if there's already an open PR from this fork
-        existing = await self.list_prs_from_fork(fork_owner, state="open")
-        if existing:
-            pr_url = existing[0].get("html_url", "")
-            return {
-                "ok": False, "branch": None, "pr_url": pr_url,
-                "message": (
-                    f"已有未关闭的 PR ({pr_url})，"
-                    f"请等待合并或关闭后再提交新 PR。"
-                ),
-            }
-
         # 1. Ensure fork exists
         await self.ensure_fork(fork_owner)
 
-        # 2. Sync fork's main with upstream so memes.json is up to date
+        # 2. Check for existing open PRs from this fork
+        existing = await self.list_prs_from_fork(fork_owner, state="open")
+        if existing:
+            branch = existing[0]["head"]["ref"]
+            pr_url = existing[0].get("html_url", "")
+            result = await self.submit(
+                staging_dir,
+                target_owner=fork_owner,
+                target_repo=self.upstream_repo,
+                existing_branch=branch,
+            )
+            if result["ok"]:
+                result["pr_url"] = pr_url
+                result["message"] += f"\n已更新现有 PR: {pr_url}"
+            return result
+
+        # 3. Sync fork's main with upstream so memes.json is up to date
         await self.sync_fork_branch(fork_owner, "main")
 
-        # 3. Push staged files and create PR to upstream
+        # 4. Push staged files and create PR to upstream
         return await self.submit(
             staging_dir,
             target_owner=fork_owner,

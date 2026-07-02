@@ -17,7 +17,7 @@ uv pip install -r requirements.txt
 
 | 命令 | 说明 | 权限 |
 |------|------|------|
-| `啾比` | 随机发送一张表情包 | 所有人 |
+| `啾比/来点菲比` | 随机发送一张表情包 | 所有人 |
 | `/搜比 <关键词> [数量]` | 模糊搜索表情包 | 所有人 |
 | `/啾比帮助` | 显示本插件所有命令用法 | 所有人 |
 | `/传比列表` | 查看 staging 中待提交的图片 | 所有人 |
@@ -49,12 +49,12 @@ uv pip install -r requirements.txt
 | 配置项 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
 | `cache_ttl` | int | 300 | memes.json 缓存时间（秒），0 关闭 |
-| `trigger_keywords` | list | `["啾比"]` | 随机触发关键词 |
+| `trigger_keywords` | list | `["啾比","来点菲比","菲比表情包"]` | 随机触发关键词 |
 | `proxy` | str | "" | HTTP 代理地址 |
 | `cache_max_hours` | int | 24 | 本地图片缓存保留时长（小时），0 不清理 |
 | `vision_provider_id` | str | "" | 视觉模型 provider，用于 /传比 自动命名+描述 |
 | `github_token` | str | "" | GitHub PAT，用于 /pr提交 自动推图+PR |
-| `github_target_owner` | str | `timetetng` | 测试时推送到指定 fork；留空则自动 fork 上游 |
+| `github_target_owner` | str | `timetetng` | 测试时推送到指定 fork；留空则自动推送 phoebehub |
 | `search_algorithm` | str | `v1` | `v1`=原始算法(四路RapidFuzz取max, 高召回但分数扁平); `v2`=改进算法(子串满分+比率抑制, 区分度更好) |
 | `upload_auth` | str | `admin` | `admin`=仅管理员可上传/改/PR；`everyone`=所有人可用 |
 

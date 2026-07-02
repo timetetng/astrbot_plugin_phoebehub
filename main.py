@@ -72,21 +72,17 @@ class PhoebeHubPlugin(Star):
 
         t_start = time.time()
         try:
-            meme = await self._get_random_meme()
+            meme, local_path = await self._pick_random_meme_verified(max_attempts=5)
             if meme is None:
                 yield event.plain_result("暂时没有表情包哦~菲比还在收集中！")
                 event.stop_event()
                 return
-
-            title = meme.get("title", "菲比")
-            local_path = await self._ensure_local_image(meme["url"], meme)
-
             if local_path is None:
-                logger.error("[phoebehub] 图片下载失败")
                 yield event.plain_result("图片下载失败了~ 稍后再试试吧。")
                 event.stop_event()
                 return
 
+            title = meme.get("title", "菲比")
             yield event.chain_result(
                 [
                     Comp.Plain(f"{title}\n"),
@@ -622,23 +618,24 @@ class PhoebeHubPlugin(Star):
     async def llm_random_meme(self, event: AstrMessageEvent):
         '''发送一张随机菲比(Phoebe)表情包。获取随机菲比表情包的标题、描述和图片地址，你可以组织文本发送此表情包用于聊天。
         '''
-        meme = await self._get_random_meme()
+        meme, local_path = await self._pick_random_meme_verified(max_attempts=5)
         if meme is None:
             yield event.plain_result("暂时没有表情包哦~菲比还在收集中！")
+            return
+        if local_path is None:
+            yield event.plain_result("图片下载失败了~ 稍后再试试吧。")
             return
 
         title = meme.get("title", "菲比")
         desc = meme.get("description", "")
         url = meme.get("url", "")
         full_url = f"{BASE_URL}/{url}"
-        local_path = await self._ensure_local_image(url, meme)
 
         info = f"表情包标题: {title}"
         if desc:
             info += f"\n描述: {desc}"
         info += f"\n图片地址: {full_url}"
-        if local_path:
-            info += f"\n本地路径: {local_path}"
+        info += f"\n本地路径: {local_path}"
 
         yield event.plain_result(info)
 
@@ -708,6 +705,25 @@ class PhoebeHubPlugin(Star):
     async def _get_random_meme(self) -> dict | None:
         memes = await self._load_memes()
         return random.choice(memes) if memes else None
+
+    async def _pick_random_meme_verified(self, max_attempts: int = 3) -> tuple[dict | None, Path | None]:
+        memes = await self._load_memes()
+        if not memes:
+            return None, None
+        indices = list(range(len(memes)))
+        random.shuffle(indices)
+        for i in indices[:max_attempts]:
+            meme = memes[i]
+            path = await self._ensure_local_image(meme["url"], meme)
+            if path:
+                return meme, path
+        # last resort: try the cached one even if download fails
+        idx = indices[0]
+        meme = memes[idx]
+        local_path = self.image_dir / f"{meme['id']}{Path(meme['url']).suffix}"
+        if local_path.exists():
+            return meme, local_path
+        return meme, None
 
     async def _ensure_local_image(self, url_path: str, meme: dict) -> Path | None:
         local_path = self.image_dir / f"{meme['id']}{Path(url_path).suffix}"

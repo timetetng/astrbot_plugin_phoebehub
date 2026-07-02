@@ -41,6 +41,7 @@ class PhoebeHubPlugin(Star):
         self.github_target_owner = config.get("github_target_owner", "") or ""
         self.upload_auth = config.get("upload_auth", "admin") or "admin"
         self.search_algorithm = config.get("search_algorithm", "v1") or "v1"
+        self.llm_tools_enabled = bool(config.get("llm_tools_enabled", False))
 
         self.image_dir = (
             Path(get_astrbot_data_path()) / "plugin_data" / PLUGIN_NAME / "images"
@@ -618,6 +619,8 @@ class PhoebeHubPlugin(Star):
     async def llm_random_meme(self, event: AstrMessageEvent) -> str:
         '''获取一张随机菲比(Phoebe)表情包。
         '''
+        if not self.llm_tools_enabled:
+            return "LLM 工具已禁用，请在插件配置中开启 llm_tools_enabled"
         meme = await self._get_random_meme()
         if meme is None:
             return "暂时没有表情包哦~菲比还在收集中！"
@@ -644,6 +647,8 @@ class PhoebeHubPlugin(Star):
             keyword(string): 搜索关键词，如"开心"、"好馋"、"无语"等描述菲比表情包内容的词语
             limit(number): 返回结果数量上限，默认3，最大10
         '''
+        if not self.llm_tools_enabled:
+            return "LLM 工具已禁用，请在插件配置中开启 llm_tools_enabled"
         memes = await self._load_memes()
         if not memes:
             return "暂时没有表情包哦~菲比还在收集中！"

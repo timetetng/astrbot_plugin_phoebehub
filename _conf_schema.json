@@ -57,5 +57,11 @@
     "type": "string",
     "default": "admin",
     "hint": "admin=仅 bot 管理员可用; everyone=所有人可用"
+  },
+  "llm_tools_enabled": {
+    "description": "启用 LLM 工具（send_random_meme / search_meme）",
+    "type": "bool",
+    "default": false,
+    "hint": "开启后 LLM 可通过函数调用使用菲比表情包。默认关闭。"
   }
 }

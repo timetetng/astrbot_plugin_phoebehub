@@ -2,6 +2,7 @@ import asyncio
 import json
 import random
 import time
+import traceback
 from pathlib import Path
 
 import httpx
@@ -545,7 +546,10 @@ class PhoebeHubPlugin(Star):
                 result = await pr_client.submit_pr(self.staging_dir)
 
         except Exception as e:
-            logger.error(f"[phoebehub] PR 提交失败: {e}")
+            resp_body = getattr(e, "response", None)
+            if resp_body is not None:
+                resp_body = resp_body.text[:2000]
+            logger.error(f"[phoebehub] PR 提交失败: {e}\n{traceback.format_exc()}\n响应体: {resp_body}")
             yield event.plain_result(f"提交失败: {e}")
             event.stop_event()
             return

@@ -9,10 +9,13 @@ import base64
 import json
 import secrets
 import time
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -380,7 +383,7 @@ class PhoebeHubPR:
                 result["pr_url"] = pr.get("html_url")
                 result["message"] += f"\nPR: {pr.get('html_url')}"
             except Exception as e:
-                result["message"] += f"\n创建 PR 失败: {e}"
+                logger.error(f"创建 PR 失败: {e}", exc_info=True)
 
         return result
 

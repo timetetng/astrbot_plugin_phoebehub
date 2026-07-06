@@ -234,6 +234,63 @@ class PhoebeHubPR:
                 return
             r.raise_for_status()
 
+    async def delete_branch(self, owner: str, repo: str, branch: str) -> bool:
+        """Delete a branch. Returns True on success."""
+        async with self._client() as c:
+            r = await c.delete(
+                f"{self.api_base}/repos/{owner}/{repo}/git/refs/heads/{branch}"
+            )
+            return r.status_code == 204
+
+    async def list_fork_branches(self, fork_owner: str) -> list[str]:
+        """List all branch names on the fork."""
+        async with self._client() as c:
+            r = await c.get(
+                f"{self.api_base}/repos/{fork_owner}/{self.upstream_repo}/branches",
+                params={"per_page": 100},
+            )
+            r.raise_for_status()
+            return [b["name"] for b in r.json()]
+
+    async def cleanup_merged_branches(self, fork_owner: str) -> list[str]:
+        """Delete branches whose PRs have been merged or closed.
+        Returns list of deleted branch names.
+        """
+        prs = await self.list_prs_from_fork(fork_owner, state="all")
+        if not prs:
+            return []
+
+        done_branches = []
+        for pr in prs:
+            state = pr.get("state")
+            merged = pr.get("merged_at") is not None
+            if state == "closed" and not merged:
+                done_branches.append(pr["head"]["ref"])
+            elif merged:
+                done_branches.append(pr["head"]["ref"])
+
+        if not done_branches:
+            return []
+
+        try:
+            existing = await self.list_fork_branches(fork_owner)
+        except Exception:
+            existing = []
+
+        existing_set = set(existing)
+        deleted = []
+        for branch in done_branches:
+            if branch not in existing_set:
+                continue
+            try:
+                if await self.delete_branch(fork_owner, self.upstream_repo, branch):
+                    deleted.append(branch)
+                    logger.info(f"[phoebehub] 已删除已合并/关闭的分支: {branch}")
+            except Exception as e:
+                logger.warning(f"[phoebehub] 删除分支 {branch} 失败: {e}")
+
+        return deleted
+
     async def list_prs_from_fork(
         self, fork_owner: str, state: str = "all", per_page: int = 20
     ) -> list[dict]:

@@ -530,6 +530,10 @@ class PhoebeHubPlugin(Star):
                 proxy=self.proxy,
             )
 
+            # Cleanup branches from merged/closed PRs first
+            if fork_owner:
+                await pr_client.cleanup_merged_branches(fork_owner)
+
             result = await pr_client.submit_pr(self.staging_dir, fork_owner=fork_owner)
 
         except Exception as e:
@@ -575,6 +579,12 @@ class PhoebeHubPlugin(Star):
             )
             user = await pr_client.get_user()
             fork_owner = user["login"]
+
+            # Cleanup branches from merged/closed PRs
+            deleted = await pr_client.cleanup_merged_branches(fork_owner)
+            if deleted:
+                logger.info(f"[phoebehub] 清理了 {len(deleted)} 个已合并/关闭的分支: {deleted}")
+
             prs = await pr_client.list_prs_from_fork(fork_owner, state="all")
         except Exception as e:
             logger.error(f"[phoebehub] PR 状态查询失败: {e}")

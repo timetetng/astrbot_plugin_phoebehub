@@ -7,8 +7,8 @@ import json
 import time
 from pathlib import Path
 
-MEMES_URL = "https://phoebehub.top/data/memes.json"
-BASE_URL = "https://phoebehub.top"
+MEMES_URL = "https://raw.githubusercontent.com/Kato-Shoko705/Phoebe-Hub/main/data/memes.json"
+BASE_URL = "https://raw.githubusercontent.com/Kato-Shoko705/Phoebe-Hub/main"
 PLUGIN_NAME = "astrbot_plugin_phoebehub"
 
 try:

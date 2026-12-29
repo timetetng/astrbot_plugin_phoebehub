@@ -737,7 +737,7 @@ class PhoebeHubPlugin(Star):
             "用户要「菲比表情包」「菲比啾比」「来点菲比」「搜一张XX的菲比表情包」，"
             "或者话题就是菲比表情包时，必须走本插件工具取官方图库的图：\n"
             "- 随机来一张 → 调 send_random_meme；\n"
-            "- 按关键词找 → 先调 search_meme，它会返回候选编号列表（不会发图）；"
+            "- 按关键词找 → 先调 search_meme，它会返回 JSON 候选列表（不会发图）；"
             "你看完列表后自己挑最合适的 1~3 张（用户指定数量就按用户的），"
             "再调 send_meme，用 indices 传挑中的编号；不要只认第一张，也别全发。\n"
             "`<sticker .../>` 标签只用于普通情绪配图，不能用来代替菲比表情包；"
@@ -773,12 +773,12 @@ class PhoebeHubPlugin(Star):
     # ------------------------------------------------------------------
 
     @filter.llm_tool(name="search_meme")
-    async def llm_search_meme(self, event: AstrMessageEvent, keyword: str, limit: int = 5) -> str:
-        '''搜索菲比(Phoebe/phoebehub)表情包，返回候选编号列表（不发送图片）。看完后用 send_meme 发送挑中的几张。
+    async def llm_search_meme(self, event: AstrMessageEvent, keyword: str, limit: int = 20) -> str:
+        '''搜索菲比(Phoebe/phoebehub)表情包，返回 JSON 候选列表（不发送图片）。看完后用 send_meme 发送挑中的几张。
 
         Args:
             keyword(string): 搜索关键词，如"开心"、"好馋"、"无语"等描述菲比表情包内容的词语
-            limit(number): 候选数量上限，默认5，最大10
+            limit(number): 候选数量上限，默认20，最大30
         '''
         if not self.llm_tools_enabled:
             return "LLM 工具已禁用，请在插件配置中开启 llm_tools_enabled"
@@ -786,26 +786,31 @@ class PhoebeHubPlugin(Star):
         if not memes:
             return "暂时没有表情包哦~菲比还在收集中！"
 
-        actual_limit = max(1, min(int(limit), 10))
+        actual_limit = max(1, min(int(limit), 30))
         results = fuzzy_match(keyword, memes, actual_limit, self.search_algorithm, self._synonyms)
         if not results:
             return f"没有找到与「{keyword}」相关的表情包，换个关键词试试"
 
         self._search_results[event.unified_msg_origin] = results
-        lines = [
-            f"按「{keyword}」找到 {len(results)} 个候选（还没发图），"
-            f"挑 1~3 张再调 send_meme(indices=[编号,...]) 发送："
-        ]
+        candidates = []
         for i, (title, score, meme) in enumerate(results, 1):
-            extra = []
-            tags = meme.get("tags") or []
-            if tags:
-                extra.append("/".join(str(t) for t in tags))
-            if meme.get("isGif"):
-                extra.append("动图")
-            suffix = f" [{' '.join(extra)}]" if extra else ""
-            lines.append(f"{i}. {title}（匹配度 {score:.0%}）{suffix}")
-        return "\n".join(lines)
+            candidates.append(
+                {
+                    "index": i,
+                    "title": title,
+                    "score": round(float(score), 3),
+                    "tags": meme.get("tags") or [],
+                    "gif": bool(meme.get("isGif")),
+                }
+            )
+        return json.dumps(
+            {
+                "keyword": keyword,
+                "candidates": candidates,
+                "hint": "从 candidates 里挑 1~3 张最贴合的，再调 send_meme(indices=[index,...]) 发送；还没发图。",
+            },
+            ensure_ascii=False,
+        )
 
     # ------------------------------------------------------------------
     # LLM Tool: send chosen memes

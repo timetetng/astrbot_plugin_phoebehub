@@ -11,6 +11,7 @@ from astrbot.api.star import Context, Star
 from astrbot.api import logger
 from astrbot.api import AstrBotConfig
 import astrbot.api.message_components as Comp
+from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
 from .utils.captioner import caption_image
@@ -25,6 +26,107 @@ from .utils.helpers import (
     clean_expired_cache,
     fuzzy_match,
 )
+
+
+QQ_GIF_LIMIT = 1800 * 1024  # QQ 官方 >2MB 走分片上传，gif 会变静图
+
+
+def _compress_gif(p: Path) -> Path:
+    """把 gif 压到 1.8MB 以下，保动画：降分辨率/减帧/降色。"""
+    out = p.with_name(f"{p.stem}_small.gif")
+    try:
+        if out.exists() and out.stat().st_mtime >= p.stat().st_mtime:
+            return out
+        from PIL import Image as PILImage, ImageSequence
+
+        frames = []
+        durations = []
+        with PILImage.open(p) as im:
+            for fr in ImageSequence.Iterator(im):
+                frames.append(fr.convert("RGBA"))
+                durations.append(fr.info.get("duration", 100))
+        if not frames:
+            return p
+
+        plans = [
+            (1.0, 128, 2), (1.0, 64, 2), (0.8, 64, 2), (0.8, 32, 2),
+            (0.65, 64, 3), (0.55, 48, 3), (0.45, 32, 4),
+        ]
+        for scale, colors, step in plans:
+            sel = frames[::step]
+            ds = [max(40, d * step) for d in durations[::step]]
+            w = max(1, int(sel[0].width * scale))
+            h = max(1, int(sel[0].height * scale))
+            imgs = []
+            for f in sel:
+                rgba = f.resize((w, h)) if (w, h) != f.size else f
+                canvas = PILImage.new("RGB", (w, h), (255, 255, 255))
+                canvas.paste(rgba, mask=rgba.split()[-1])
+                imgs.append(canvas.convert("P", palette=PILImage.ADAPTIVE, colors=colors))
+            if len(imgs) == 1:
+                imgs[0].save(out, "GIF", optimize=True)
+            else:
+                imgs[0].save(
+                    out, "GIF", save_all=True, append_images=imgs[1:],
+                    duration=ds, loop=0, optimize=True, disposal=2,
+                )
+            logger.info(
+                f"[phoebehub] gif 压缩 {p.name}: scale={scale} colors={colors} "
+                f"step={step} -> {out.stat().st_size} bytes"
+            )
+            if out.stat().st_size <= QQ_GIF_LIMIT:
+                return out
+        return out
+    except Exception as e:
+        logger.error(f"[phoebehub] gif 压缩失败 {p.name}: {e}")
+        return p
+
+
+def qq_image(raw_path) -> str:
+    """QQ 官方号发不出 webp，发送前转成 gif；体积超 2MB 会变静图，先压。"""
+    p = Path(raw_path)
+    target = p
+    if p.suffix.lower() == ".webp":
+        out = p.with_name(f"{p.stem}_qq.gif")
+        try:
+            if not (out.exists() and out.stat().st_mtime >= p.stat().st_mtime):
+                from PIL import Image as PILImage, ImageSequence
+                try:
+                    adapt = PILImage.Palette.ADAPTIVE
+                except AttributeError:
+                    adapt = PILImage.ADAPTIVE
+                frames = []
+                durations = []
+                with PILImage.open(p) as im:
+                    for fr in ImageSequence.Iterator(im):
+                        rgba = fr.convert("RGBA")
+                        canvas = PILImage.new("RGB", rgba.size, (255, 255, 255))
+                        canvas.paste(rgba, mask=rgba.split()[-1])
+                        frames.append(canvas.convert("P", palette=adapt))
+                        durations.append(fr.info.get("duration", 100))
+                if not frames:
+                    return str(p)
+                if len(frames) == 1:
+                    frames[0].save(out, "GIF")
+                else:
+                    frames[0].save(
+                        out, "GIF", save_all=True, append_images=frames[1:],
+                        duration=durations, loop=0, disposal=2,
+                    )
+                logger.info(f"[phoebehub] webp→gif: {p.name} -> {out.name}")
+            target = out
+        except Exception as e:
+            logger.error(f"[phoebehub] webp 转 gif 失败 {p.name}: {e}")
+            return str(p)
+
+    if target.suffix.lower() == ".gif":
+        try:
+            if target.stat().st_size > QQ_GIF_LIMIT:
+                target = _compress_gif(target)
+                logger.info(f"[phoebehub] 大 gif 已压: {target.name} {target.stat().st_size} bytes")
+        except Exception as e:
+            logger.error(f"[phoebehub] 检查 gif 体积失败: {e}")
+    return str(target)
 
 
 class PhoebeHubPlugin(Star):
@@ -60,6 +162,7 @@ class PhoebeHubPlugin(Star):
         self._cache_data = None
         self._cache_time = 0.0
         self._synonyms = load_synonyms(Path(__file__).parent)
+        self._search_results: dict[str, list] = {}
 
     # ------------------------------------------------------------------
     # Message / command handlers
@@ -87,7 +190,7 @@ class PhoebeHubPlugin(Star):
             yield event.chain_result(
                 [
                     Comp.Plain(f"{title}\n"),
-                    Comp.Image.fromFileSystem(str(local_path)),
+                    Comp.Image.fromFileSystem(qq_image(local_path)),
                 ]
             )
 
@@ -152,7 +255,7 @@ class PhoebeHubPlugin(Star):
                 for _, _, meme in results:
                     path = await self._ensure_local_image(meme["url"], meme)
                     if path:
-                        chain.append(Comp.Image.fromFileSystem(str(path)))
+                        chain.append(Comp.Image.fromFileSystem(qq_image(path)))
                 yield event.chain_result(chain)
             else:
                 yield event.plain_result(
@@ -622,40 +725,60 @@ class PhoebeHubPlugin(Star):
         event.stop_event()
 
     # ------------------------------------------------------------------
+    # LLM request hook: 让菲比表情包走本插件工具，不走 sticker 标签
+    # ------------------------------------------------------------------
+
+    @filter.on_llm_request()
+    async def on_llm_request(self, event: AstrMessageEvent, req):
+        if not self.llm_tools_enabled:
+            return
+        req.system_prompt += (
+            "\n\n[菲比表情包]\n"
+            "用户要「菲比表情包」「菲比啾比」「来点菲比」「搜一张XX的菲比表情包」，"
+            "或者话题就是菲比表情包时，必须走本插件工具取官方图库的图：\n"
+            "- 随机来一张 → 调 send_random_meme；\n"
+            "- 按关键词找 → 先调 search_meme，它会返回候选编号列表（不会发图）；"
+            "你看完列表后自己挑最合适的 1~3 张（用户指定数量就按用户的），"
+            "再调 send_meme，用 indices 传挑中的编号；不要只认第一张，也别全发。\n"
+            "`<sticker .../>` 标签只用于普通情绪配图，不能用来代替菲比表情包；"
+            "也不要自己编图片链接、自己写 markdown 图片。\n"
+        )
+
+    # ------------------------------------------------------------------
     # LLM Tool: random meme
     # ------------------------------------------------------------------
 
     @filter.llm_tool(name="send_random_meme")
     async def llm_random_meme(self, event: AstrMessageEvent) -> str:
-        '''获取一张随机菲比(Phoebe)表情包。
+        '''获取一张随机菲比(Phoebe)表情包并直接发送到当前会话。
         '''
         if not self.llm_tools_enabled:
             return "LLM 工具已禁用，请在插件配置中开启 llm_tools_enabled"
-        meme = await self._get_random_meme()
-        if meme is None:
+        meme, path = await self._pick_random_meme_verified(max_attempts=5)
+        if meme is None or path is None:
             return "暂时没有表情包哦~菲比还在收集中！"
-
         title = meme.get("title", "菲比")
-        desc = meme.get("description", "")
-        url = meme.get("url", "")
-        full_url = f"{BASE_URL}/{url}"
-
-        parts = [f"![{title}]({full_url})"]
-        if desc:
-            parts.append(f"描述: {desc}")
-        return "\n".join(parts)
+        try:
+            await event.send(MessageChain([Comp.Image.fromFileSystem(qq_image(path))]))
+        except Exception as e:
+            logger.error(f"[phoebehub] 工具发图失败: {e}")
+            return f"图片发送失败：{e}"
+        return (
+            f"已把表情包「{title}」作为图片发出去了。"
+            "图已经发过了，你只需要说一句话回应，不要再贴图片链接或 markdown。"
+        )
 
     # ------------------------------------------------------------------
     # LLM Tool: search meme
     # ------------------------------------------------------------------
 
     @filter.llm_tool(name="search_meme")
-    async def llm_search_meme(self, event: AstrMessageEvent, keyword: str, limit: int = 3) -> str:
-        '''搜索菲比(Phoebe/phoebehub)表情包。当用户提到菲比表情包或需要查找菲比表情包时使用。
+    async def llm_search_meme(self, event: AstrMessageEvent, keyword: str, limit: int = 5) -> str:
+        '''搜索菲比(Phoebe/phoebehub)表情包，返回候选编号列表（不发送图片）。看完后用 send_meme 发送挑中的几张。
 
         Args:
             keyword(string): 搜索关键词，如"开心"、"好馋"、"无语"等描述菲比表情包内容的词语
-            limit(number): 返回结果数量上限，默认3，最大5
+            limit(number): 候选数量上限，默认5，最大10
         '''
         if not self.llm_tools_enabled:
             return "LLM 工具已禁用，请在插件配置中开启 llm_tools_enabled"
@@ -665,17 +788,88 @@ class PhoebeHubPlugin(Star):
 
         actual_limit = max(1, min(int(limit), 10))
         results = fuzzy_match(keyword, memes, actual_limit, self.search_algorithm, self._synonyms)
-
         if not results:
-            return f"没有找到与「{keyword}」相关的表情包"
+            return f"没有找到与「{keyword}」相关的表情包，换个关键词试试"
 
-        lines = []
-        for title, score, meme in results:
-            url = meme.get("url", "")
-            full_url = f"{BASE_URL}/{url}"
-            lines.append(f"![{title}]({full_url})")
-
+        self._search_results[event.unified_msg_origin] = results
+        lines = [
+            f"按「{keyword}」找到 {len(results)} 个候选（还没发图），"
+            f"挑 1~3 张再调 send_meme(indices=[编号,...]) 发送："
+        ]
+        for i, (title, score, meme) in enumerate(results, 1):
+            extra = []
+            tags = meme.get("tags") or []
+            if tags:
+                extra.append("/".join(str(t) for t in tags))
+            if meme.get("isGif"):
+                extra.append("动图")
+            suffix = f" [{' '.join(extra)}]" if extra else ""
+            lines.append(f"{i}. {title}（匹配度 {score:.0%}）{suffix}")
         return "\n".join(lines)
+
+    # ------------------------------------------------------------------
+    # LLM Tool: send chosen memes
+    # ------------------------------------------------------------------
+
+    @filter.llm_tool(name="send_meme")
+    async def llm_send_meme(self, event: AstrMessageEvent, indices: list[int]) -> str:
+        '''把上一次 search_meme 返回的候选表情包中的指定几张发送到当前会话。
+
+        Args:
+            indices(list[int]): 要发送的候选编号（对应 search_meme 返回列表里的编号），如 [1,3]
+        '''
+        if not self.llm_tools_enabled:
+            return "LLM 工具已禁用，请在插件配置中开启 llm_tools_enabled"
+        results = self._search_results.get(event.unified_msg_origin)
+        if not results:
+            return "还没有搜索结果，请先调用 search_meme 再调用 send_meme。"
+
+        raw = indices if isinstance(indices, (list, tuple)) else [indices]
+        wanted: list[int] = []
+        for x in raw:
+            for part in str(x).replace("，", ",").split(","):
+                part = part.strip()
+                if part.isdigit():
+                    n = int(part)
+                    if n not in wanted:
+                        wanted.append(n)
+        if not wanted:
+            return "indices 需要是编号列表，例如 [1,3]。"
+
+        picked = []
+        invalid = []
+        for n in wanted:
+            if 1 <= n <= len(results):
+                picked.append(results[n - 1])
+            else:
+                invalid.append(n)
+        if not picked:
+            return f"编号超出范围：当前候选编号是 1~{len(results)}，请重新选。"
+
+        chain = []
+        sent_titles = []
+        failed_titles = []
+        for title, _score, meme in picked:
+            path = await self._ensure_local_image(meme.get("url", ""), meme)
+            if path is None:
+                failed_titles.append(title)
+                continue
+            chain.append(Comp.Image.fromFileSystem(qq_image(path)))
+            sent_titles.append(title)
+        if not chain:
+            return "选中的图片下载失败，稍后再试。"
+        try:
+            await event.send(MessageChain(chain))
+        except Exception as e:
+            logger.error(f"[phoebehub] 工具发图失败: {e}")
+            return f"图片发送失败：{e}"
+
+        msg = f"已把选中的 {len(sent_titles)} 张发出去了：「{'」「'.join(sent_titles)}」。"
+        if invalid:
+            msg += f"编号 {invalid} 超出范围已忽略。"
+        if failed_titles:
+            msg += f"另有「{'」「'.join(failed_titles)}」下载失败没发出去。"
+        return msg + "图已经发过了，你只需要说一句话回应，不要再贴图片链接或 markdown。"
 
     # ------------------------------------------------------------------
     # Stateful helpers (need instance config / cache)
